@@ -348,6 +348,30 @@ class MarketDataController extends Controller
             }
         }
 
+        // 若 Yahoo Finance 對雲端機房 IP 限流導致缺漏幣別，自動向公開真實匯率端點補齊
+        if (count($rates) < count($pairs)) {
+            try {
+                $fbRes = Http::withHeaders([
+                    'Accept' => 'application/json',
+                ])->timeout(5)->get('https://open.er-api.com/v6/latest/TWD');
+
+                if ($fbRes->successful()) {
+                    $fbRates = $fbRes->json('rates') ?? [];
+                    foreach (array_keys($pairs) as $cur) {
+                        if (!isset($rates[$cur]) && !empty($fbRates[$cur]) && is_numeric($fbRates[$cur]) && (float)$fbRates[$cur] > 0) {
+                            $rates[$cur] = [
+                                'currency' => $cur,
+                                'rateToTwd' => round(1 / (float)$fbRates[$cur], 4),
+                                'changePercent' => 0.0,
+                            ];
+                        }
+                    }
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Fallback FX quote error: ' . $e->getMessage());
+            }
+        }
+
         if (!empty($rates)) {
             try {
                 Cache::put($cacheKey, $rates, 600);
