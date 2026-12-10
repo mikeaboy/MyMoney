@@ -143,7 +143,7 @@
       :edit-item="currentItem"
       :edit-index="currentIndex"
       @close="modalOpen = false"
-      @save="handleSave"
+      @save="modalOpen = false"
     />
   </div>
 </template>
@@ -179,20 +179,6 @@ function openEditModal(item, index) {
   currentItem.value = { ...item };
   currentIndex.value = index;
   modalOpen.value = true;
-}
-
-function handleSave({ isEditing: editing, index, data }) {
-  const nowTs = Date.now();
-  if (editing && index >= 0) {
-    store.bankAssets[index] = { ...store.bankAssets[index], ...data, updatedAt: nowTs };
-  } else if (data) {
-    store.bankAssets.push({
-      id: 'b_' + nowTs,
-      ...data,
-      updatedAt: nowTs,
-    });
-  }
-  store.triggerAutoSave();
 }
 
 function removeBank(index) {

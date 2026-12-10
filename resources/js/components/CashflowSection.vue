@@ -120,7 +120,7 @@
       :edit-item="currentItem"
       :edit-index="currentIndex"
       @close="modalOpen = false"
-      @save="handleSave"
+      @save="modalOpen = false"
     />
   </div>
 </template>
@@ -179,33 +179,6 @@ function openEditExpense(item, index) {
   currentItem.value = { ...item, flowType: 'expense' };
   currentIndex.value = index;
   modalOpen.value = true;
-}
-
-function handleSave({ isEditing: editing, index, data }) {
-  if (!data) return;
-  const nowTs = Date.now();
-  if (data.flowType === 'income') {
-    if (editing && index >= 0) {
-      store.recurringIncomes[index] = { ...store.recurringIncomes[index], ...data, updatedAt: nowTs };
-    } else {
-      store.recurringIncomes.push({
-        id: 'ri_' + nowTs,
-        ...data,
-        updatedAt: nowTs,
-      });
-    }
-  } else {
-    if (editing && index >= 0) {
-      store.recurringExpenses[index] = { ...store.recurringExpenses[index], ...data, updatedAt: nowTs };
-    } else {
-      store.recurringExpenses.push({
-        id: 're_' + nowTs,
-        ...data,
-        updatedAt: nowTs,
-      });
-    }
-  }
-  store.triggerAutoSave();
 }
 
 function removeIncome(index) {

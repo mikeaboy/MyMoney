@@ -9,16 +9,16 @@
           </span>
         </div>
         <div class="text-[11px] sm:text-xs text-zinc-500 mt-0.5">
-          台股 {{ store.formatMoney(store.stockSummary.twStockTwd) }} · 美股 {{ store.formatMoney(store.stockSummary.usStockTwd) }} (≈ ${{ store.formatMoney(store.stockSummary.totalUsd, '', 0) }} USD)
+          台股 {{ store.formatMoney(store.stockSummary.twStockTwd) }} · 美股 {{ store.formatMoney(store.stockSummary.usStockTwd) }} (≈ ${{ store.formatMoney(store.stockSummary.totalUsd, '', 0) }} USD · 匯率 {{ Number(store.fxRates.USD?.rateToTwd || 32.15).toFixed(2) }})
         </div>
       </div>
 
       <!-- 右側動作按鈕區 (更新股價 + 新增股票) -->
       <div class="flex items-center gap-2">
         <button
-          @click="store.refreshStockQuotes"
+          @click="store.refreshStockQuotes(true)"
           :disabled="store.isRefreshingStocks || store.stockAssets.length === 0"
-          title="自動抓取台股與美股最新價格"
+          title="強制抓取台股與美股最新即時成交價格"
           class="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/10 transition flex items-center gap-1.5 disabled:opacity-40"
         >
           <span :class="store.isRefreshingStocks ? 'animate-spin inline-block' : ''">⚡</span>

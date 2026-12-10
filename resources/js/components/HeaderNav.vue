@@ -121,11 +121,13 @@
         type="button"
         @click="store.stressTestMode = !store.stressTestMode"
         class="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-medium border transition flex items-center gap-1"
-        :class="store.stressTestMode ? 'bg-rose-500/20 text-rose-300 border-rose-500/30' : 'border-white/10 text-zinc-400 hover:bg-white/5'"
-        :title="store.stressTestMode ? '關閉壓力測試' : '模擬寬限期結束還款負擔'"
+        :class="store.stressTestMode ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 shadow-sm' : 'border-white/10 text-zinc-400 hover:bg-white/5'"
+        :title="store.stressTestMode ? '關閉寬限期壓力測試' : '模擬所有寬限期貸款期滿後改為本息攤還'"
       >
         <span>🔥</span>
-        <span class="hidden md:inline">寬限期壓力測試</span>
+        <span class="hidden md:inline">
+          {{ store.stressTestMode ? `壓測開啟 (月增 +${store.formatMoney(store.loanSummary.stressDeltaTwd, '', 0)})` : '寬限期壓力測試' }}
+        </span>
       </button>
 
       <!-- 尚未授權 Google Drive 時顯示「連接 Google Drive」按鈕 -->

@@ -71,10 +71,18 @@ export const useFinancialStore = defineStore('financial', () => {
   // 🗑️ 單筆刪除墓碑紀錄 (Record ID -> 刪除毫秒時間戳)，用於跨裝置與雙向合併時精確識別「已刪除」vs「新增」
   const deletedRecords = ref({});
 
-  // 標記單筆刪除墓碑
+  // 標記單筆刪除墓碑 (同時標記 id 與 date，確保快照與一般紀錄跨裝置同步皆不復活)
   function markRecordDeleted(item) {
-    if (item && item.id) {
-      deletedRecords.value[item.id] = Date.now();
+    if (!item || typeof item !== 'object') return;
+    const nowTs = Date.now();
+    if (item.id) {
+      deletedRecords.value[String(item.id)] = nowTs;
+    }
+    if (item.date) {
+      const dateStr = String(item.date);
+      deletedRecords.value[dateStr] = nowTs;
+      deletedRecords.value[`date_${dateStr}`] = nowTs;
+      deletedRecords.value[`snap_${dateStr.replace(/\//g, '')}`] = nowTs;
     }
   }
 
@@ -125,21 +133,26 @@ export const useFinancialStore = defineStore('financial', () => {
 
   // ==================== 貸款試算邏輯 ====================
   function calculateLoanDetail(loan) {
-    const P = Number(loan.principal) || 0;
+    const P = Number(loan.principal ?? loan.remainingPrincipal) || 0;
     const annualRate = (Number(loan.interestRate) || 0) / 100;
     const r = annualRate / 12;
-    const totalN = Math.max(1, Number(loan.totalMonths) || 1);
-    const graceN = Math.max(0, Number(loan.gracePeriodMonths) || 0);
+    const legacyTotal = (Number(loan.graceMonths) || 0) + (Number(loan.stage1Months) || 0) + (Number(loan.stage2Months) || 0);
+    const totalN = Math.max(1, Number(loan.totalMonths) || legacyTotal || Number(loan.remainingMonths) || 360);
+    const graceN = Math.max(0, Number(loan.gracePeriodMonths ?? loan.graceMonths) || 0);
     const remainN = Math.max(1, Number(loan.remainingMonths) || totalN);
 
     const calcGraceMonthlyPay = r > 0 ? P * r : 0;
-    const hasCustomGracePay = loan.customGraceMonthlyPay !== undefined &&
-                              loan.customGraceMonthlyPay !== null &&
-                              loan.customGraceMonthlyPay !== '' &&
-                              Number(loan.customGraceMonthlyPay) >= 0;
-    const graceMonthlyPay = hasCustomGracePay ? Number(loan.customGraceMonthlyPay) : calcGraceMonthlyPay;
+    const rawCustomGrace = (loan.customGraceMonthlyPay !== undefined && loan.customGraceMonthlyPay !== null && loan.customGraceMonthlyPay !== '')
+      ? loan.customGraceMonthlyPay
+      : loan.graceMonthlyPayment;
+    const exactCustomFlag = loan.customGraceMonthlyPay !== undefined &&
+                            loan.customGraceMonthlyPay !== null &&
+                            loan.customGraceMonthlyPay !== '' &&
+                            Number(loan.customGraceMonthlyPay) >= 0;
+    const useCustomGrace = exactCustomFlag || (loan.graceMonthlyPayment !== undefined && Number(loan.graceMonthlyPayment) > 0);
+    const graceMonthlyPay = useCustomGrace ? Number(rawCustomGrace) : calcGraceMonthlyPay;
 
-    const amortizeN = Math.max(1, totalN - graceN);
+    const amortizeN = Math.max(1, graceN > 0 && graceN < totalN ? totalN - graceN : totalN);
     let postGraceMonthlyPay = 0;
     if (r > 0) {
       postGraceMonthlyPay = (P * (r * Math.pow(1 + r, amortizeN))) / (Math.pow(1 + r, amortizeN) - 1);
@@ -147,19 +160,59 @@ export const useFinancialStore = defineStore('financial', () => {
       postGraceMonthlyPay = P / amortizeN;
     }
 
-    const isCurrentlyInGrace = remainN > amortizeN;
+    // 判斷目前是否處於寬限期：優先採用使用者明確切換的 isGraceActive 布林值，否則依舊版 currentPhase 或期數自動推導
+    let isCurrentlyInGrace = false;
+    if (typeof loan.isGraceActive === 'boolean') {
+      isCurrentlyInGrace = loan.isGraceActive;
+    } else if (loan.currentPhase === 'grace') {
+      isCurrentlyInGrace = true;
+    } else {
+      isCurrentlyInGrace = graceN > 0 && remainN > amortizeN;
+    }
+
     const currentActualMonthlyPay = isCurrentlyInGrace ? graceMonthlyPay : postGraceMonthlyPay;
     const effectiveMonthlyPay = stressTestMode.value ? postGraceMonthlyPay : currentActualMonthlyPay;
 
     return {
       principal: P,
       graceMonthlyPay,
-      isCustomGracePay: hasCustomGracePay,
+      isCustomGracePay: useCustomGrace,
       postGraceMonthlyPay,
       isCurrentlyInGrace,
       currentActualMonthlyPay,
       effectiveMonthlyPay,
     };
+  }
+
+  // 一鍵切換單筆貸款「寬限期履約中 ↔ 本息正常攤還」狀態
+  function toggleLoanGrace(indexOrId) {
+    let idx = -1;
+    if (typeof indexOrId === 'number') {
+      idx = indexOrId;
+    } else {
+      idx = loanItems.value.findIndex(l => l.id === indexOrId);
+    }
+    if (idx < 0 || idx >= loanItems.value.length) return;
+
+    const target = loanItems.value[idx];
+    const detail = calculateLoanDetail(target);
+    const nextGraceState = !detail.isCurrentlyInGrace;
+    const totalN = Math.max(1, Number(target.totalMonths) || 360);
+    let graceN = Math.max(0, Number(target.gracePeriodMonths ?? target.graceMonths) || 0);
+    if (nextGraceState && graceN <= 0) {
+      graceN = 36;
+    }
+
+    loanItems.value[idx] = {
+      ...target,
+      isGraceActive: nextGraceState,
+      gracePeriodMonths: graceN,
+      remainingMonths: nextGraceState
+        ? Math.max(Number(target.remainingMonths) || totalN, totalN - graceN + 1)
+        : Math.min(Number(target.remainingMonths) || totalN, Math.max(1, totalN - graceN)),
+      updatedAt: Date.now(),
+    };
+    triggerAutoSave();
   }
 
   // ==================== ViewModel 計算屬性 (Getters) ====================
@@ -202,8 +255,8 @@ export const useFinancialStore = defineStore('financial', () => {
 
     stockAssets.value.forEach(item => {
       const shares = Number(item.shares) || 0;
-      const price = Number(item.currentPrice) || 0;
-      const cost = Number(item.costPrice) || price;
+      const price = Number(item.currentPrice ?? item.price) || 0;
+      const cost = Number(item.costPrice ?? item.avgCost) || price;
       const currency = item.currency || (item.marketType === 'US' ? 'USD' : 'TWD');
       const itemTwd = convertToTwd(shares * price, currency);
       const itemCostTwd = convertToTwd(shares * cost, currency);
@@ -269,9 +322,9 @@ export const useFinancialStore = defineStore('financial', () => {
     let totalCashValueTwd = 0;
     let annualInterestTwd = 0;
     insuranceAssets.value.forEach(item => {
-      const valTwd = convertToTwd(item.cashValue, item.currency);
+      const valTwd = convertToTwd(item.cashValue ?? item.surrenderValue, item.currency);
       totalCashValueTwd += valTwd;
-      annualInterestTwd += valTwd * ((Number(item.annualReturnRate) || 0) / 100);
+      annualInterestTwd += valTwd * ((Number(item.annualReturnRate ?? item.declaredRate) || 0) / 100);
     });
     return {
       totalCashValueTwd,
@@ -326,12 +379,25 @@ export const useFinancialStore = defineStore('financial', () => {
   const loanSummary = computed(() => {
     let totalDebtTwd = 0;
     let monthlyPaymentTwd = 0;
+    let normalMonthlyPaymentTwd = 0;
+    let postGraceMonthlyPaymentTwd = 0;
+    let graceCount = 0;
     loanItems.value.forEach(item => {
       const detail = calculateLoanDetail(item);
       totalDebtTwd += detail.principal;
       monthlyPaymentTwd += detail.effectiveMonthlyPay;
+      normalMonthlyPaymentTwd += detail.currentActualMonthlyPay;
+      postGraceMonthlyPaymentTwd += detail.postGraceMonthlyPay;
+      if (detail.isCurrentlyInGrace) graceCount++;
     });
-    return { totalDebtTwd, monthlyPaymentTwd };
+    return {
+      totalDebtTwd,
+      monthlyPaymentTwd,
+      normalMonthlyPaymentTwd,
+      postGraceMonthlyPaymentTwd,
+      stressDeltaTwd: Math.max(0, postGraceMonthlyPaymentTwd - normalMonthlyPaymentTwd),
+      graceCount,
+    };
   });
 
   // 9. 總負債 (長期貸款 + 信用卡負債)
@@ -492,9 +558,15 @@ export const useFinancialStore = defineStore('financial', () => {
     const now = new Date();
     const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const dateStr = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
+    const snapId = 'snap_' + dateStr.replace(/\//g, '');
+
+    // 若使用者當日已手動刪除此日期的快照，尊重使用者決定，當日不再自動重建
+    if (deletedRecords.value[snapId] || deletedRecords.value[dateStr] || deletedRecords.value[`date_${dateStr}`]) {
+      return;
+    }
 
     const snap = {
-      id: 'snap_' + dateStr.replace(/\//g, ''),
+      id: snapId,
       month: monthKey,
       date: dateStr,
       netWorthTwd: Math.round(totalNetWorthTwd.value),
@@ -509,22 +581,28 @@ export const useFinancialStore = defineStore('financial', () => {
       updatedAt: Date.now(),
     };
 
-    const existIdx = historicalSnapshots.value.findIndex(s => s.date === dateStr);
+    const existIdx = historicalSnapshots.value.findIndex(s => s.date === dateStr || s.id === snapId);
     if (existIdx >= 0) {
       historicalSnapshots.value[existIdx] = snap;
     } else {
       historicalSnapshots.value.push(snap);
     }
-    historicalSnapshots.value.sort((a, b) => (a.date > b.date ? 1 : -1));
+    historicalSnapshots.value.sort((a, b) => ((a.date || a.month || '') > (b.date || b.month || '') ? 1 : -1));
   }
 
   function recordSnapshot(note = '') {
     const now = new Date();
     const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const dateStr = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
+    const snapId = 'snap_' + dateStr.replace(/\//g, '');
+
+    // 使用者主動點擊「手動記錄當前快照」時，清除當日刪除墓碑
+    delete deletedRecords.value[snapId];
+    delete deletedRecords.value[dateStr];
+    delete deletedRecords.value[`date_${dateStr}`];
 
     const newSnapshot = {
-      id: 'snap_' + dateStr.replace(/\//g, ''),
+      id: snapId,
       month: monthKey,
       date: dateStr,
       netWorthTwd: Math.round(totalNetWorthTwd.value),
@@ -539,24 +617,38 @@ export const useFinancialStore = defineStore('financial', () => {
       updatedAt: Date.now(),
     };
 
-    const existingIdx = historicalSnapshots.value.findIndex(s => s.date === dateStr);
+    const existingIdx = historicalSnapshots.value.findIndex(s => s.date === dateStr || s.id === snapId);
     if (existingIdx >= 0) {
       historicalSnapshots.value[existingIdx] = newSnapshot;
     } else {
       historicalSnapshots.value.push(newSnapshot);
     }
 
-    historicalSnapshots.value.sort((a, b) => (a.date > b.date ? 1 : -1));
-    triggerAutoSave();
+    historicalSnapshots.value.sort((a, b) => ((a.date || a.month || '') > (b.date || b.month || '') ? 1 : -1));
+    triggerAutoSave({ skipAutoSnapshot: true });
     return newSnapshot;
   }
 
-  function deleteSnapshot(index) {
-    if (index >= 0 && index < historicalSnapshots.value.length) {
-      markRecordDeleted(historicalSnapshots.value[index]);
-      historicalSnapshots.value.splice(index, 1);
-      triggerAutoSave();
+  function deleteSnapshot(indexOrId) {
+    let idx = -1;
+    if (typeof indexOrId === 'number') {
+      idx = indexOrId;
+    } else if (indexOrId !== undefined && indexOrId !== null) {
+      const targetKey = String(indexOrId);
+      idx = historicalSnapshots.value.findIndex(
+        s => String(s.id || '') === targetKey || String(s.date || '') === targetKey || String(s.month || '') === targetKey
+      );
     }
+
+    if (idx >= 0 && idx < historicalSnapshots.value.length) {
+      const removed = historicalSnapshots.value[idx];
+      markRecordDeleted(removed);
+      historicalSnapshots.value.splice(idx, 1);
+      // 刪除快照時跳過自動建立當日快照，防止 0 毫秒原地復活
+      triggerAutoSave({ skipAutoSnapshot: true });
+      return true;
+    }
+    return false;
   }
 
   // ==================== 📥 匯出 CSV 與備份 JSON ====================
@@ -585,14 +677,15 @@ export const useFinancialStore = defineStore('financial', () => {
 
     // 4. 加密貨幣
     cryptoAssets.value.forEach(c => {
-      const twd = convertCryptoToTwd(c.amount, c.symbol);
-      csv += `加密貨幣,"${c.symbol}","${c.walletName || ''}",USD,${c.amount},${getCryptoPriceUsd(c.symbol)},${Math.round(twd)}\r\n`;
+      const twd = convertCryptoToTwd(c.amount, c.symbol, c);
+      csv += `加密貨幣,"${c.symbol}","${c.walletName || c.platform || ''}",USD,${c.amount},${getCryptoPriceUsd(c.symbol, c)},${Math.round(twd)}\r\n`;
     });
 
     // 5. 儲蓄險
     insuranceAssets.value.forEach(i => {
-      const twd = convertToTwd(i.cashValue, i.currency);
-      csv += `儲蓄保單,"${i.policyName}","${i.company || ''}",${i.currency || 'TWD'},1,${i.cashValue},${Math.round(twd)}\r\n`;
+      const cashVal = Number(i.cashValue ?? i.surrenderValue) || 0;
+      const twd = convertToTwd(cashVal, i.currency);
+      csv += `儲蓄保單,"${i.policyName}","${i.company || ''}",${i.currency || 'TWD'},1,${cashVal},${Math.round(twd)}\r\n`;
     });
 
     // 6. 保障型保險
@@ -602,7 +695,9 @@ export const useFinancialStore = defineStore('financial', () => {
 
     // 7. 貸款
     loanItems.value.forEach(l => {
-      csv += `貸款負債,"${l.name}","利率 ${l.interestRate}%",TWD,1,-${l.principal},-${Math.round(l.principal)}\r\n`;
+      const loanTitle = l.name || l.loanName || '貸款項目';
+      const loanPrincipal = Number(l.principal ?? l.remainingPrincipal) || 0;
+      csv += `貸款負債,"${loanTitle}","利率 ${l.interestRate}%",TWD,1,-${loanPrincipal},-${Math.round(loanPrincipal)}\r\n`;
     });
 
     // 8. 信用卡
@@ -626,7 +721,7 @@ export const useFinancialStore = defineStore('financial', () => {
 
   function exportBackupJson() {
     const backupData = {
-      version: '2.1',
+      version: '2.2',
       exportedAt: new Date().toISOString(),
       bankAssets: bankAssets.value,
       stockAssets: stockAssets.value,
@@ -636,9 +731,12 @@ export const useFinancialStore = defineStore('financial', () => {
       protectionInsurances: protectionInsurances.value,
       loanItems: loanItems.value,
       creditCardItems: creditCardItems.value,
+      shopeeData: shopeeData.value,
       recurringExpenses: recurringExpenses.value,
       recurringIncomes: recurringIncomes.value,
+      specificExpenses: specificExpenses.value,
       historicalSnapshots: historicalSnapshots.value,
+      deletedRecords: deletedRecords.value,
       waterLevelSettings: waterLevelSettings.value,
       lastInputCache: lastInputCache.value,
     };
@@ -656,20 +754,7 @@ export const useFinancialStore = defineStore('financial', () => {
   function importBackupJson(jsonString) {
     try {
       const d = JSON.parse(jsonString);
-      if (d.bankAssets) bankAssets.value = d.bankAssets;
-      if (d.stockAssets) stockAssets.value = d.stockAssets;
-      if (d.fundAssets) fundAssets.value = d.fundAssets;
-      if (d.cryptoAssets) cryptoAssets.value = d.cryptoAssets;
-      if (d.insuranceAssets) insuranceAssets.value = d.insuranceAssets;
-      if (d.protectionInsurances) protectionInsurances.value = d.protectionInsurances;
-      if (d.loanItems) loanItems.value = d.loanItems;
-      if (d.creditCardItems) creditCardItems.value = d.creditCardItems;
-      if (d.recurringExpenses) recurringExpenses.value = d.recurringExpenses;
-      if (d.recurringIncomes) recurringIncomes.value = d.recurringIncomes;
-      if (d.historicalSnapshots) historicalSnapshots.value = d.historicalSnapshots;
-      if (d.waterLevelSettings) waterLevelSettings.value = Object.assign(waterLevelSettings.value, d.waterLevelSettings);
-      if (d.lastInputCache) lastInputCache.value = Object.assign(lastInputCache.value, d.lastInputCache);
-
+      applyStateToRefs(d);
       triggerAutoSave();
       return { success: true };
     } catch (e) {
@@ -678,38 +763,93 @@ export const useFinancialStore = defineStore('financial', () => {
   }
 
   // ==================== ⚡ 行情即時查詢與更新 Actions ====================
-  // 1. 股票即時更新 (自動帶出公司中文名稱，支援台股上市/上櫃/ETF與美股)
-  async function refreshStockQuotes() {
+  // 0. 外幣兌新台幣即時匯率更新 (優先走後端 Yahoo 報價代理，失敗時自動 fallback 公開匯率端點)
+  async function refreshFxRates(force = false) {
+    try {
+      const res = await axios.get('/api/v1/market/fx', {
+        params: force ? { force: 1 } : {},
+      });
+      if (res.data && res.data.success && res.data.rates && Object.keys(res.data.rates).length > 0) {
+        Object.entries(res.data.rates).forEach(([cur, info]) => {
+          if (fxRates.value[cur] && Number(info.rateToTwd) > 0) {
+            fxRates.value[cur].rateToTwd = Number(info.rateToTwd);
+            if (info.changePercent !== undefined) {
+              fxRates.value[cur].changePercent = Number(info.changePercent);
+            }
+          }
+        });
+        return;
+      }
+    } catch (e) {
+      // 後端尚未更新或離線時，改走公開匯率 API 保底
+    }
+
+    try {
+      const fallbackRes = await fetch('https://open.er-api.com/v6/latest/TWD');
+      if (fallbackRes.ok) {
+        const fbData = await fallbackRes.json();
+        const r = fbData?.rates || {};
+        ['USD', 'JPY', 'EUR', 'CNY', 'HKD'].forEach(cur => {
+          if (r[cur] && Number(r[cur]) > 0 && fxRates.value[cur]) {
+            fxRates.value[cur].rateToTwd = Number((1 / Number(r[cur])).toFixed(4));
+          }
+        });
+      }
+    } catch (e) {}
+  }
+
+  // 1. 股票即時更新 (自動相容舊版 symbol/code 欄位、帶出中文名稱，支援 force 強制重抓)
+  async function refreshStockQuotes(force = false) {
     if (stockAssets.value.length === 0) return;
     isRefreshingStocks.value = true;
     try {
-      const symbols = stockAssets.value.map(s => String(s.ticker || '').trim()).filter(Boolean).join(',');
+      // 先同步確保最新美金/外幣匯率，使美股折合台幣完全準確
+      await refreshFxRates(Boolean(force));
+
+      const symbols = stockAssets.value
+        .map(s => {
+          const code = String(s.ticker || s.symbol || s.code || '').trim().toUpperCase();
+          if (code && !s.ticker) s.ticker = code;
+          return code;
+        })
+        .filter(Boolean)
+        .join(',');
       if (!symbols) return;
 
       const res = await axios.get('/api/v1/market/stocks', {
-        params: { symbols }
+        params: force ? { symbols, force: 1 } : { symbols },
       });
 
       if (res.data && res.data.success && res.data.quotes) {
         let updatedCount = 0;
         const nowTs = Date.now();
         stockAssets.value.forEach(item => {
-          const symKey = String(item.ticker || '').trim().toUpperCase();
+          const symKey = String(item.ticker || item.symbol || item.code || '').trim().toUpperCase();
+          if (!symKey) return;
+          item.ticker = symKey;
           const cleanSym = symKey.replace(/\.(TW|TWO)$/i, '');
           const q = res.data.quotes[symKey] || res.data.quotes[cleanSym] || res.data.quotes[cleanSym + '.TW'] || res.data.quotes[cleanSym + '.TWO'];
           if (q && Number(q.price) > 0) {
             item.currentPrice = Number(q.price);
             if (q.changePercent !== undefined) {
-              item.changePercent = q.changePercent;
+              item.changePercent = Number(q.changePercent);
             }
-            if (q.name && (!item.name || item.name === item.ticker)) {
+            if (q.currency) {
+              item.currency = q.currency;
+              item.marketType = q.currency === 'USD' ? 'US' : 'TW';
+            }
+            if (q.name && (!item.name || item.name === item.ticker || item.name === cleanSym)) {
               item.name = q.name;
             }
             item.updatedAt = nowTs;
             updatedCount++;
           }
         });
-        if (updatedCount > 0) {
+
+        const now = new Date();
+        lastUpdated.value = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+
+        if (updatedCount > 0 && authStore.isLoggedIn) {
           triggerAutoSave();
         }
       }
@@ -1205,7 +1345,7 @@ export const useFinancialStore = defineStore('financial', () => {
     };
   }
 
-  // 將指定狀態套用至畫面響應式變數
+  // 將指定狀態套用至畫面響應式變數 (並自動正規化向下相容舊版欄位)
   function applyStateToRefs(d) {
     if (!d || typeof d !== 'object') return;
     hideAmounts.value = d.hideAmounts || false;
@@ -1214,12 +1354,49 @@ export const useFinancialStore = defineStore('financial', () => {
     if (d.fxRates) fxRates.value = Object.assign(fxRates.value, d.fxRates);
     if (d.cryptoQuotes) cryptoQuotes.value = Object.assign(cryptoQuotes.value, d.cryptoQuotes);
     bankAssets.value = Array.isArray(d.bankAssets) ? d.bankAssets : [];
-    cryptoAssets.value = Array.isArray(d.cryptoAssets) ? d.cryptoAssets : [];
-    stockAssets.value = Array.isArray(d.stockAssets) ? d.stockAssets : [];
+    cryptoAssets.value = Array.isArray(d.cryptoAssets) ? d.cryptoAssets.map(c => ({
+      ...c,
+      walletName: c.walletName || c.platform || '',
+    })) : [];
+    stockAssets.value = Array.isArray(d.stockAssets) ? d.stockAssets.map(s => {
+      const ticker = String(s.ticker || s.symbol || s.code || '').trim().toUpperCase();
+      const currency = s.currency || (s.marketType === 'US' ? 'USD' : 'TWD');
+      return {
+        ...s,
+        ticker,
+        brokerName: s.brokerName || s.broker || '',
+        costPrice: s.costPrice ?? s.avgCost ?? s.currentPrice ?? 0,
+        currentPrice: s.currentPrice ?? s.price ?? 0,
+        currency,
+        marketType: s.marketType || (currency === 'USD' ? 'US' : 'TW'),
+      };
+    }) : [];
     fundAssets.value = Array.isArray(d.fundAssets) ? d.fundAssets : [];
-    insuranceAssets.value = Array.isArray(d.insuranceAssets) ? d.insuranceAssets : [];
+    insuranceAssets.value = Array.isArray(d.insuranceAssets) ? d.insuranceAssets.map(i => ({
+      ...i,
+      cashValue: i.cashValue ?? i.surrenderValue ?? 0,
+      annualReturnRate: i.annualReturnRate ?? i.declaredRate ?? 0,
+    })) : [];
     protectionInsurances.value = Array.isArray(d.protectionInsurances) ? d.protectionInsurances : [];
-    loanItems.value = Array.isArray(d.loanItems) ? d.loanItems : [];
+    loanItems.value = Array.isArray(d.loanItems) ? d.loanItems.map(l => {
+      const legacyTotal = (Number(l.graceMonths) || 0) + (Number(l.stage1Months) || 0) + (Number(l.stage2Months) || 0);
+      const totalMonths = Number(l.totalMonths) || legacyTotal || Number(l.remainingMonths) || 360;
+      const gracePeriodMonths = Number(l.gracePeriodMonths ?? l.graceMonths) || 0;
+      const remainingMonths = Number(l.remainingMonths) || totalMonths;
+      const loanName = l.loanName || l.name || '貸款項目';
+      return {
+        ...l,
+        loanName,
+        name: l.name || loanName,
+        principal: Number(l.principal ?? l.remainingPrincipal) || 0,
+        totalMonths,
+        gracePeriodMonths,
+        remainingMonths,
+        customGraceMonthlyPay: (l.customGraceMonthlyPay !== undefined && l.customGraceMonthlyPay !== '')
+          ? l.customGraceMonthlyPay
+          : (Number(l.graceMonthlyPayment) > 0 ? l.graceMonthlyPayment : ''),
+      };
+    }) : [];
     creditCardItems.value = Array.isArray(d.creditCardItems) ? d.creditCardItems : [];
     if (d.shopeeData) {
       shopeeData.value = Object.assign({
@@ -1234,7 +1411,15 @@ export const useFinancialStore = defineStore('financial', () => {
     recurringExpenses.value = Array.isArray(d.recurringExpenses) ? d.recurringExpenses : [];
     recurringIncomes.value = Array.isArray(d.recurringIncomes) ? d.recurringIncomes : [];
     specificExpenses.value = Array.isArray(d.specificExpenses) ? d.specificExpenses : [];
-    historicalSnapshots.value = Array.isArray(d.historicalSnapshots) ? d.historicalSnapshots : [];
+    historicalSnapshots.value = Array.isArray(d.historicalSnapshots) ? d.historicalSnapshots.map((s, idx) => {
+      const dateStr = s.date || (s.month ? `${s.month.replace(/-/g, '/')}/01` : '');
+      const fallbackId = dateStr ? `snap_${dateStr.replace(/\//g, '')}` : `snap_idx_${idx}`;
+      return {
+        ...s,
+        id: s.id || fallbackId,
+        date: dateStr,
+      };
+    }) : [];
     if (d.lastInputCache) lastInputCache.value = Object.assign(lastInputCache.value, d.lastInputCache);
     deletedRecords.value = (d.deletedRecords && typeof d.deletedRecords === 'object') ? d.deletedRecords : {};
   }
@@ -1271,12 +1456,30 @@ export const useFinancialStore = defineStore('financial', () => {
       return `idx_${idx}_${JSON.stringify(item).slice(0, 40)}`;
     };
 
+    // 多鍵查驗刪除墓碑 (同時比對 keyField、id、date 與 snap_YYYYMMDD，杜絕快照跨裝置復活)
+    const getDeletedTs = (item, k) => {
+      let maxDel = Number(mergedDeletedMap[k]) || 0;
+      if (item && item.id) {
+        maxDel = Math.max(maxDel, Number(mergedDeletedMap[String(item.id)]) || 0);
+      }
+      if (item && item.date) {
+        const dStr = String(item.date);
+        maxDel = Math.max(
+          maxDel,
+          Number(mergedDeletedMap[dStr]) || 0,
+          Number(mergedDeletedMap[`date_${dStr}`]) || 0,
+          Number(mergedDeletedMap[`snap_${dStr.replace(/\//g, '')}`]) || 0
+        );
+      }
+      return maxDel;
+    };
+
     // 1. 先放入雲端紀錄（若已被墓碑標記刪除且刪除時間 >= 該筆修改時間，則略過）
     (Array.isArray(cloudArr) ? cloudArr : []).forEach((cItem, idx) => {
       if (!cItem) return;
       const k = getRecordKey(cItem, idx);
       const itemTs = Number(cItem.updatedAt) || 1;
-      const delTs = Number(mergedDeletedMap[k]) || 0;
+      const delTs = getDeletedTs(cItem, k);
       if (delTs > 0 && delTs >= itemTs) {
         hasDiffFromCloud = true; // 雲端這筆在本地已被刪除，需同步回雲端
         return;
@@ -1289,7 +1492,7 @@ export const useFinancialStore = defineStore('financial', () => {
       if (!lItem) return;
       const k = getRecordKey(lItem, idx);
       const lTs = Number(lItem.updatedAt) || 1;
-      const delTs = Number(mergedDeletedMap[k]) || 0;
+      const delTs = getDeletedTs(lItem, k);
 
       // 若這筆在雲端已被刪除（且刪除時間 >= 本地修改時間），則不保留
       if (delTs > 0 && delTs >= lTs) {
@@ -1525,7 +1728,9 @@ export const useFinancialStore = defineStore('financial', () => {
     return true;
   }
 
-  function triggerAutoSave() {
+  function triggerAutoSave(options = {}) {
+    const skipAutoSnapshot = Boolean(options && options.skipAutoSnapshot);
+
     // 🛑 最高優先級攔截：未登入 Google 帳號時處於「隨機假資料展示模式」，100% 絕對不儲存至本地或雲端！
     if (!authStore.isLoggedIn) {
       authStore.updateSyncStatus('🎭 訪客展示模式 (隨機假資料・不儲存)', 'bg-indigo-400');
@@ -1533,7 +1738,9 @@ export const useFinancialStore = defineStore('financial', () => {
     }
 
     // 🌟 第 0 秒：立即寫入本地備份並標記待同步 (確保就算立刻關網頁或斷線也 100% 不遺失)
-    checkAndAutoSnapshot();
+    if (!skipAutoSnapshot) {
+      checkAndAutoSnapshot();
+    }
     const immediatePayload = buildCurrentPayload();
     saveToLocalBackup(immediatePayload, true);
 
@@ -1545,11 +1752,13 @@ export const useFinancialStore = defineStore('financial', () => {
     authStore.updateSyncStatus('已存本地 (等待 1.5s 同步至 Google Drive)...', 'bg-amber-400 animate-pulse');
 
     debounceTimer = setTimeout(async () => {
-      await saveState();
+      await saveState({ skipAutoSnapshot });
     }, 1500);
   }
 
-  async function saveState() {
+  async function saveState(options = {}) {
+    const skipAutoSnapshot = Boolean(options && options.skipAutoSnapshot);
+
     // 🛑 最高優先級攔截：未登入 Google 帳號時處於「隨機假資料展示模式」，100% 絕對不儲存至本地或雲端！
     if (!authStore.isLoggedIn) {
       authStore.updateSyncStatus('🎭 訪客展示模式 (隨機假資料・不儲存)', 'bg-indigo-400');
@@ -1557,7 +1766,9 @@ export const useFinancialStore = defineStore('financial', () => {
     }
 
     // 1. 永遠先更新本地防丟失備份
-    checkAndAutoSnapshot();
+    if (!skipAutoSnapshot) {
+      checkAndAutoSnapshot();
+    }
     const localPayload = buildCurrentPayload();
     saveToLocalBackup(localPayload, true);
 
@@ -1639,6 +1850,15 @@ export const useFinancialStore = defineStore('financial', () => {
     return false;
   }
 
+  // 背景非阻塞觸發即時匯率、股價與幣價更新
+  function refreshAllMarketQuotesInBackground() {
+    refreshFxRates();
+    refreshCryptoQuotes();
+    if (stockAssets.value.length > 0) {
+      refreshStockQuotes();
+    }
+  }
+
   async function loadState() {
     // 🎭 0. 若尚未登入 Google 帳號 -> 進入「隨機假資料展示模式」(僅載入至記憶體，絕不儲存、絕不污染本地備份)
     if (!authStore.isLoggedIn) {
@@ -1646,6 +1866,7 @@ export const useFinancialStore = defineStore('financial', () => {
       const mockState = generateRandomMockState();
       applyStateToRefs(mockState);
       authStore.updateSyncStatus('🎭 訪客展示模式 (隨機假資料・不儲存)', 'bg-indigo-400');
+      refreshAllMarketQuotesInBackground();
       return;
     }
 
@@ -1665,9 +1886,11 @@ export const useFinancialStore = defineStore('financial', () => {
           isPending ? '已載入本地未同步修改 (連接 Drive 後自動補傳)' : '已載入本地快取 (點擊右上連接 Drive 同步)',
           'bg-amber-400'
         );
+        refreshAllMarketQuotesInBackground();
       } else {
         resetStateToEmpty();
         authStore.updateSyncStatus('尚未連接 Google Drive (點擊右上按鈕載入)', 'bg-amber-400');
+        refreshFxRates();
       }
       return;
     }
@@ -1740,10 +1963,7 @@ export const useFinancialStore = defineStore('financial', () => {
           'bg-emerald-400'
         );
 
-        refreshCryptoQuotes();
-        if (stockAssets.value.length > 0) {
-          refreshStockQuotes();
-        }
+        refreshAllMarketQuotesInBackground();
       } else if (localBackup && hasAnyMeaningfulData(localBackup)) {
         // 雲端檔案為空，但本地有資料 -> 自動救回雲端
         applyStateToRefs(localBackup);
@@ -1751,11 +1971,13 @@ export const useFinancialStore = defineStore('financial', () => {
         await uploadPayloadToDrive(rescuePayload);
         saveToLocalBackup(rescuePayload, false);
         authStore.updateSyncStatus('已將本地資料補傳至 Google Drive', 'bg-emerald-400');
+        refreshAllMarketQuotesInBackground();
       }
     } catch (err) {
       console.error('Google Drive 同步異常，使用本地備份保護:', err);
       if (localBackup) {
         applyStateToRefs(localBackup);
+        refreshAllMarketQuotesInBackground();
       }
       if (err.message === 'AUTH_EXPIRED') {
         authStore.updateSyncStatus('已載入本地備份 (Drive 授權過期，重連後自動雙向同步)', 'bg-amber-400');
@@ -1825,12 +2047,17 @@ export const useFinancialStore = defineStore('financial', () => {
     recurringIncomes,
     specificExpenses,
     historicalSnapshots,
+    deletedRecords,
     getRateToTwd,
     convertToTwd,
     convertTwdToUsdt,
     getCryptoPriceUsd,
     convertCryptoToTwd,
     calculateLoanDetail,
+    toggleLoanGrace,
+    mergeRecordArray,
+    mergeFinancialStates,
+    generateRandomMockState,
     bankSummary,
     cryptoSummary,
     stockSummary,
@@ -1852,6 +2079,7 @@ export const useFinancialStore = defineStore('financial', () => {
     exportToCsv,
     exportBackupJson,
     importBackupJson,
+    refreshFxRates,
     refreshStockQuotes,
     refreshCryptoQuotes,
     fetchSingleCryptoQuote,
@@ -1861,5 +2089,5 @@ export const useFinancialStore = defineStore('financial', () => {
     saveStateToApi: saveState,
     loadStateFromApi: loadState,
     formatMoney,
-  };
+  }
 });

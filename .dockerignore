@@ -16,5 +16,8 @@ tests
 .DS_Store
 Thumbs.db
 /database/database.sqlite
+google-cloud-cli-*.tar.gz
+/google-cloud-sdk
+/gcloud
 
 

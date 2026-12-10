@@ -1,111 +1,86 @@
 # 全方位整合帳務與跨幣別資產管理系統 (MyMoney)
 
-本專案已全面由原先單體 `index.html` (4,268 行) 重構為 **Laravel 11 + Vue 3 (Pinia MVVM) 現代化架構**，並完整支援 **Google Cloud Run (GCP) 容器化零成本自動縮容部署 (方案 A)**。
-
-原先的 `index.html` 與 `Code.gs` 已完整保留作為業務邏輯參考與歷史備份。
+本專案採用 **Laravel 11 + Vue 3 (Pinia MVVM) + PWA** 架構，結合 **Google Drive 個人雲端雙向逐筆同步** 與 **Google Cloud Run (`asia-east1`) 零待機成本容器化部署**，並串接 **GitHub Actions + GCP OIDC 無金鑰自動化 CI/CD**。
 
 ---
 
-## 🌟 MVVM 架構設計
+## 🌟 系統架構設計 (MVVM + 零伺服器隱私同步)
 
 ```
-[ View: Vue 3 SFC 元件 ]
-  ├── HeaderNav.vue (頂部導航、隱藏金額切換、寬限期壓力測試、Google 登入)
-  ├── OverviewCards.vue (總淨資產、每月淨現金流、四大資產配置條圖、水位安全警戒)
-  ├── BankAssetsSection.vue (銀行現金存款、多幣別匯率換算、利息試算)
-  ├── StockAssetsSection.vue (台股/美股持倉、現價市值、未實現損益)
-  ├── CryptoAssetsSection.vue (加密貨幣持倉、即時 USDT 報價與 TWD 換算)
-  ├── InsuranceSection.vue (儲蓄險保單資產、現金價值、年回饋金)
-  ├── LoansSection.vue (貸款本金、寬限期內 vs 寬限期後攤還試算)
-  └── CashflowSection.vue (每月固定薪資收支與生活費用)
-          ↕ 雙向資料綁定 (v-model) 與事件觸發
-[ ViewModel: Pinia 狀態管理 ]
-  ├── stores/useFinancialStore.js (全響應式計算屬性 Computed、匯率換算、1.5秒防抖自動存檔)
-  └── stores/useAuthStore.js (Google 帳號資訊、Session Key 工作階段)
-          ↕ RESTful API (Axios /api/v1/...)
-[ Model: Laravel 11 + Database ]
-  ├── app/Models/FinancialState.php (帳務狀態 Eloquent 模型)
-  ├── app/Models/User.php (使用者模型)
-  ├── app/Http/Controllers/Api/FinancialDataController.php (資料讀取與防抖儲存)
-  └── Database (預設 SQLite / 支援 Supabase 免費版 PostgreSQL)
+[ View: Vue 3 SFC 元件 (resources/js/components/) ]
+  ├── HeaderNav.vue (頂部導航、隱藏金額切換、寬限期壓力測試、Google OAuth 登入與同步狀態)
+  ├── OverviewCards.vue (總淨資產、總負債含卡費、每月淨現金流、資產配置條圖、水位安全警戒)
+  ├── NetWorthTrendSection.vue (歷史資產淨值成長曲線、自動/手動快照與刪除墓碑同步)
+  ├── BankAssetsSection.vue (銀行現金存款、多幣別匯率換算、預估年息試算)
+  ├── StockAssetsSection.vue (台股/美股/債券 ETF 持倉、全市場模糊搜尋、即時報價與美元匯率)
+  ├── FundAssetsSection.vue (共同基金配置與淨值損益)
+  ├── CryptoAssetsSection.vue (加密貨幣持倉、即時行情與自訂參考價保底)
+  ├── InsuranceSection.vue (資產型儲蓄險保單與定期保障型保單管理)
+  ├── LoansSection.vue (房貸/信貸試算、寬限期與本息攤還一鍵切換、寬限期結束壓測模擬)
+  ├── CreditCardsSection.vue (信用卡當期應繳與未到期分期負債追蹤)
+  ├── CashflowSection.vue (每月固定薪資收入與日常生活支出)
+  ├── ShopeeInvestSection.vue (獨立電商周轉本金、提領與利潤快照模組)
+  └── AssetEditorModal.vue (跨類別統一新增/編輯表單、智慧輸入記憶、舊版備份欄位相容)
+          ↕ 響應式狀態與計算屬性 (Pinia)
+[ ViewModel: 前端核心狀態管理 (resources/js/stores/) ]
+  ├── useFinancialStore.js (財務精算引擎、時間戳記 + Tombstone 雙向合併、訪客零儲存展示防護)
+  └── useAuthStore.js (Google Identity Services 最小權限 drive.file 授權與登出快取清理)
+          ↕ RESTful 行情代理 API (/api/v1/*, 每分鐘 60 次限流保護)
+[ Backend: Laravel 11 + Nginx + PHP 8.3-FPM ]
+  └── MarketDataController.php (台灣證交所/櫃買中心 MIS 即時行情、Yahoo 盤後精準收盤備援與外幣匯率)
 ```
 
 ---
 
-## 🚀 本地開發與啟動方式 (二選一)
+## 🚀 本地開發與啟動方式
 
-### 方式一：使用 Docker (推薦，無需安裝 PHP / Node)
-
-若您本機已安裝 Docker Desktop，只需一行指令即可建置並啟動前後端：
-
+### 方式一：使用 Docker Compose（免裝 PHP / Composer）
 ```bash
 docker compose up --build
 ```
-啟動後打開瀏覽器訪問：`http://localhost:8080`
+啟動後開啟瀏覽器訪問：`http://localhost:8080`
 
-### 方式二：本機直接執行
-
-若本機有 PHP 8.2+ 與 Node.js 18+：
-
+### 方式二：本機直接啟動（需 PHP 8.2+ 與 Node.js 20+）
 ```bash
-# 1. 安裝後端相依
+# 1. 後端初始化
 composer install
 cp .env.example .env
 php artisan key:generate
 touch database/database.sqlite
 php artisan migrate
 
-# 2. 安裝前端相依與啟動編譯
-npm install
+# 2. 前端編譯與開發伺服器
+npm ci
 npm run dev
 
-# 3. 啟動 Laravel 開發伺服器 (另開終端機)
+# 3. 另開終端機啟動 Laravel
 php artisan serve
 ```
 
 ---
 
-## ☁️ Google Cloud Run 一鍵部署 (方案 A 零成本架構)
+## 🧪 單元測試與 API 功能測試
 
-本專案已包含自動化部署腳本 [`deploy-gcp.sh`](file:///Users/admin/program/MyMoney/deploy-gcp.sh)，所有 Docker 映像檔建置皆直接在 Google Cloud Build 雲端進行，**無需在本機安裝繁雜的編譯環境**。
-
-### 步驟 1：安裝並登入 gcloud CLI
-若尚未安裝 Google Cloud SDK：
-```bash
-# 透過 Homebrew 安裝
-brew install --cask google-cloud-sdk
-
-# 登入您的 Google 帳號
-gcloud auth login
-```
-
-### 步驟 2：執行一鍵部署腳本
-在專案根目錄下執行：
-```bash
-./deploy-gcp.sh
-```
-腳本將會自動：
-1. 詢問您的 GCP Project ID。
-2. 啟用必要的 GCP API（Cloud Build, Cloud Run, Artifact Registry）。
-3. 自動將專案原始碼上傳至 Cloud Build 進行 Node 20 前端打包與 PHP 8.3-FPM 容器構建。
-4. 部署至 **台灣彰化機房 (`asia-east1`)**。
-5. 設定 `--min-instances 0`：**無流量時自動縮容至 0 台，完全 0 費用**！
-6. 終端機最後將直接印出專屬的 HTTPS 上線網址（例如：`https://mymoney-app-xxxx-de.a.run.app`）。
+- **前端單元測試（Vitest）**：涵蓋貸款寬限期精算、跨幣別匯率與加密貨幣換算、離線雙向合併與墓碑防復活、舊版備份正規化及訪客零儲存防護。
+  ```bash
+  npm test
+  ```
+- **後端 API 測試（PHPUnit 11）**：測試健康檢查、台股/債券 ETF 報價、全市場模糊搜尋與外幣即時匯率端點。
+  ```bash
+  vendor/bin/phpunit
+  ```
 
 ---
 
-## 🗄️ 資料庫切換指引 (SQLite ⇄ Supabase PostgreSQL)
+## 🔄 GitHub Actions 自動化 CI/CD 與無金鑰部署
 
-- **預設 (零設定 SQLite)**：資料庫為檔案型態，零成本、零維護。
-- **長青雲端儲存 (Supabase 免費版 PostgreSQL)**：
-  若希望將資料庫獨立於容器之外，前往 [Supabase](https://supabase.com) 註冊免費專案，並在 GCP Cloud Run 環境變數中修改：
-  ```
-  DB_CONNECTION=pgsql
-  DB_HOST=aws-0-ap-southeast-1.pooler.supabase.com
-  DB_PORT=5432
-  DB_DATABASE=postgres
-  DB_USERNAME=postgres.[YOUR-PROJECT-REF]
-  DB_PASSWORD=[YOUR-PASSWORD]
-  DB_SSLMODE=require
-  ```
+專案已內建 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) 四階段自動化流水線：
 
+1. **分析檢驗 (`analyze`)**：PHP 8.3 全專案語法檢查 (`php -l`)、`composer validate`、`composer audit` 與 `npm audit` 套件資安漏洞掃描、Vite 生產打包驗證。
+2. **單元與 API 測試 (`test`)**：自動執行 `npm test`（Vitest）與 `vendor/bin/phpunit`（PHPUnit）。
+3. **構建與容器驗證 (`build`)**：多階段構建生產 Docker 映像檔，並於 CI 內實際啟動容器驗證 `GET /api/v1/ping` 健康檢查。
+4. **自動部署 (`deploy`)**：當程式碼合併或推送至 `main` 分支且前序檢驗全數通過時，透過 **GCP Workload Identity Federation (OIDC 無金鑰認證)** 自動將通過驗證之映像檔推送至 Artifact Registry（啟用自動清理僅保留最新 2 版，確保永久維持於 `500 MB` 免費額度內），並部署至 Google Cloud Run `mymoney-app`（`--min-instances 0 --max-instances 1`，保留雲端既有環境變數），最後執行線上正式網址健康檢查。
+
+- **日常開發分支 (`develop` / Pull Request)**：自動執行第 1 ~ 3 階段品質把關。
+- **正式上線分支 (`main`)**：自動執行第 1 ~ 4 階段並無縫更新線上服務。
+- **本機應急手動部署**：若需由本機直接建置推送，可啟動 Docker 後執行 `./deploy-gcp.sh`。

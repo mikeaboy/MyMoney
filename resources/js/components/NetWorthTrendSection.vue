@@ -107,10 +107,10 @@
               {{ store.formatMoney(snap.netWorthTwd) }}
             </div>
             <button
-              @click="deleteSnapshot(snap.id)"
-              class="text-[11px] text-rose-400/70 hover:text-rose-400 px-1 py-0.5 rounded transition"
+              @click="deleteSnapshot(snap)"
+              class="text-[11px] text-rose-400/70 hover:text-rose-400 px-1.5 py-0.5 rounded hover:bg-rose-500/10 transition"
             >
-              刪除
+              🗑️ 刪除
             </button>
           </div>
           <div class="text-[10px] text-zinc-500 flex items-center justify-between font-mono">
@@ -134,7 +134,7 @@ const svgHeight = 160;
 const selectedPoint = ref(null);
 
 const sortedSnapshotsDesc = computed(() => {
-  return [...store.historicalSnapshots].sort((a, b) => (a.month < b.month ? 1 : -1));
+  return [...store.historicalSnapshots].sort((a, b) => ((a.date || a.month || '') < (b.date || b.month || '') ? 1 : -1));
 });
 
 const latestMonthGrowth = computed(() => {
@@ -194,11 +194,16 @@ function handleRecordSnapshot() {
   }
 }
 
-function deleteSnapshot(id) {
-  if (confirm('確定要刪除這筆月份快照紀錄嗎？')) {
-    const idx = store.historicalSnapshots.findIndex(s => s.id === id);
+function deleteSnapshot(snap) {
+  if (!snap) return;
+  if (confirm(`確定要刪除「${snap.date || snap.month}」這筆快照紀錄嗎？`)) {
+    const idx = store.historicalSnapshots.findIndex(
+      s => s === snap || (snap.id && s.id === snap.id) || (snap.date && s.date === snap.date)
+    );
     if (idx >= 0) {
       store.deleteSnapshot(idx);
+    } else {
+      store.deleteSnapshot(snap.id || snap.date || snap.month);
     }
   }
 }

@@ -241,6 +241,30 @@
               <input v-model.number="form.principal" type="number" step="any" placeholder="8000000" required class="input-dark font-mono font-semibold text-rose-400" />
             </div>
           </div>
+
+          <!-- 目前還款階段直覺切換 -->
+          <div>
+            <label class="block text-zinc-400 mb-1.5">目前還款階段</label>
+            <div class="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                @click="form.isGraceActive = true; if (!form.gracePeriodMonths) form.gracePeriodMonths = 36"
+                class="py-2 px-3 rounded-xl border text-center transition font-medium"
+                :class="form.isGraceActive ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-white/5 border-white/5 text-zinc-400 hover:text-white'"
+              >
+                🟢 寬限期內 (只繳息)
+              </button>
+              <button
+                type="button"
+                @click="form.isGraceActive = false"
+                class="py-2 px-3 rounded-xl border text-center transition font-medium"
+                :class="!form.isGraceActive ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : 'bg-white/5 border-white/5 text-zinc-400 hover:text-white'"
+              >
+                🟡 本息正常攤還中
+              </button>
+            </div>
+          </div>
+
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
               <label class="block text-zinc-400 mb-1">年利率 (%)</label>
@@ -262,6 +286,18 @@
           <div>
             <label class="block text-zinc-400 mb-1">自訂寬限期內月繳金額 (TWD，選填)</label>
             <input v-model="form.customGraceMonthlyPay" type="number" step="any" placeholder="留空則依本金×月利率自動計算" class="input-dark font-mono" />
+          </div>
+
+          <!-- 即時月付金預覽 -->
+          <div v-if="form.principal" class="p-3 rounded-xl bg-white/[0.03] border border-white/5 space-y-1 text-zinc-300">
+            <div class="flex items-center justify-between">
+              <span>目前每月應繳 ({{ form.isGraceActive ? '寬限期只繳息' : '本息攤還' }})：</span>
+              <span class="font-mono font-bold text-white">{{ store.formatMoney(store.calculateLoanDetail(form).currentActualMonthlyPay) }} /月</span>
+            </div>
+            <div class="flex items-center justify-between text-amber-300/90">
+              <span>寬限期滿後本息月付：</span>
+              <span class="font-mono font-semibold">{{ store.formatMoney(store.calculateLoanDetail(form).postGraceMonthlyPay) }} /月</span>
+            </div>
           </div>
         </template>
 
@@ -444,18 +480,62 @@ watch(() => props.isOpen, (open) => {
     const sourceData = props.initialData || props.editItem;
 
     if (props.isEditing && sourceData) {
-      // 編輯模式：帶入該項目既有資料
+      // 編輯模式：帶入該項目既有資料並對齊舊欄位名稱
       Object.assign(form, JSON.parse(JSON.stringify(sourceData)));
+      if (props.type === 'stock') {
+        if (!form.ticker && (form.symbol || form.code)) {
+          form.ticker = String(form.symbol || form.code).trim().toUpperCase();
+        }
+        if (form.costPrice === undefined && form.avgCost !== undefined) {
+          form.costPrice = form.avgCost;
+        }
+        if (!form.brokerName && form.broker) {
+          form.brokerName = form.broker;
+        }
+      } else if (props.type === 'crypto') {
+        if (!form.walletName && form.platform) {
+          form.walletName = form.platform;
+        }
+      } else if (props.type === 'insurance') {
+        if (form.cashValue === undefined && form.surrenderValue !== undefined) {
+          form.cashValue = form.surrenderValue;
+        }
+        if (form.annualReturnRate === undefined && form.declaredRate !== undefined) {
+          form.annualReturnRate = form.declaredRate;
+        }
+      } else if (props.type === 'loan') {
+        if (!form.name && form.loanName) form.name = form.loanName;
+        if (!form.principal && form.remainingPrincipal) form.principal = form.remainingPrincipal;
+        if (form.gracePeriodMonths === undefined && form.graceMonths !== undefined) form.gracePeriodMonths = form.graceMonths;
+        if (!form.remainingMonths) form.remainingMonths = form.totalMonths || 360;
+        if (typeof form.isGraceActive !== 'boolean') {
+          form.isGraceActive = store.calculateLoanDetail(form).isCurrentlyInGrace;
+        }
+      }
     } else {
-      // 🌟 新增模式：智慧帶入「上一次輸入內容」快取，大幅省去重複打字！
+      // 🌟 新增模式：合併父層初始值與「上一次輸入內容」快取
       const cache = store.lastInputCache?.[props.type] || {};
-      Object.assign(form, JSON.parse(JSON.stringify(cache)));
+      if (sourceData) {
+        Object.assign(form, JSON.parse(JSON.stringify(sourceData)));
+      }
+      Object.entries(cache).forEach(([k, v]) => {
+        if ((form[k] === undefined || form[k] === '') && v !== undefined && v !== '') {
+          form[k] = v;
+        }
+      });
 
       if (props.type === 'stock') {
         if (!form.marketType) form.marketType = 'TW';
         if (!form.currency) form.currency = form.marketType === 'US' ? 'USD' : 'TWD';
       } else if (props.type === 'fund') {
         if (!form.currency) form.currency = 'TWD';
+      } else if (props.type === 'loan') {
+        if (!form.totalMonths) form.totalMonths = 360;
+        if (form.gracePeriodMonths === undefined) form.gracePeriodMonths = 36;
+        if (!form.remainingMonths) form.remainingMonths = form.totalMonths;
+        if (typeof form.isGraceActive !== 'boolean') {
+          form.isGraceActive = Number(form.gracePeriodMonths) > 0;
+        }
       } else if (props.type === 'protectionInsurance') {
         if (!form.category) form.category = '醫療實支';
         if (!form.payFrequency) form.payFrequency = 'yearly';
@@ -621,6 +701,9 @@ function handleSubmit() {
     }
     store.refreshCryptoQuotes();
   } else if (props.type === 'loan') {
+    const loanTitle = itemWithTs.name || itemWithTs.loanName || '貸款項目';
+    itemWithTs.name = loanTitle;
+    itemWithTs.loanName = loanTitle;
     if (props.isEditing) {
       store.loanItems[targetIdx] = { ...store.loanItems[targetIdx], ...itemWithTs };
     } else {
@@ -655,7 +738,7 @@ function handleSubmit() {
 
   store.triggerAutoSave();
   emit('saved');
-  emit('save');
+  emit('save', { isEditing: props.isEditing, index: targetIdx, handledByModal: true });
   close();
 }
 </script>

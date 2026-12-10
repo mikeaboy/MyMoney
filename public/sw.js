@@ -48,7 +48,8 @@ self.addEventListener('fetch', (event) => {
     url.hostname.includes('googleapis.com') ||
     url.hostname.includes('google.com') ||
     url.hostname.includes('binance.com') ||
-    url.hostname.includes('coingecko.com')
+    url.hostname.includes('coingecko.com') ||
+    url.hostname.includes('er-api.com')
   ) {
     return;
   }

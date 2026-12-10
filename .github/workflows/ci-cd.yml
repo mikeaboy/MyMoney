@@ -1,0 +1,216 @@
+name: MyMoney CI/CD Pipeline
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  # ============================================================================
+  # 第一階段：分析檢驗 (語法檢查、設定驗證、相依套件資安漏洞掃描、前端靜態編譯驗證)
+  # ============================================================================
+  analyze:
+    name: 1. 分析檢驗 (Analyze & Security Audit)
+    runs-on: ubuntu-latest
+    steps:
+      - name: 檢出原始碼
+        uses: actions/checkout@v4
+
+      - name: 設定 PHP 8.3 環境
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo, pdo_sqlite, pdo_pgsql, bcmath, mbstring, zip
+          coverage: none
+          tools: composer:v2
+
+      - name: 後端 PHP 語法靜態檢查
+        run: find app bootstrap config database routes tests -type f -name "*.php" -print0 | xargs -0 -n1 php -l
+
+      - name: 後端 Composer 結構檢驗與套件漏洞掃描
+        run: |
+          composer validate --no-check-publish
+          composer install --no-interaction --prefer-dist
+          composer audit
+
+      - name: 設定 Node.js 20 環境
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: 前端相依套件安裝、高危漏洞掃描與 Vite 模組編譯驗證
+        run: |
+          npm ci
+          npm audit --omit=dev --audit-level=high
+          npm run build
+          test -f public/build/manifest.json
+
+  # ============================================================================
+  # 第二階段：單元測試與真實 API 功能測試 (Vitest + PHPUnit)
+  # ============================================================================
+  test:
+    name: 2. 單元與 API 測試 (Unit & Feature Tests)
+    needs: analyze
+    runs-on: ubuntu-latest
+    steps:
+      - name: 檢出原始碼
+        uses: actions/checkout@v4
+
+      - name: 設定 Node.js 20 環境
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: 安裝前端相依套件并執行 Vitest 單元測試
+        run: |
+          npm ci
+          npm test
+
+      - name: 設定 PHP 8.3 環境
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo, pdo_sqlite, pdo_pgsql, bcmath, mbstring, zip
+          coverage: none
+          tools: composer:v2
+
+      - name: 安裝後端相依套件並執行 PHPUnit 測試
+        run: |
+          composer install --no-interaction --prefer-dist
+          cp .env.example .env
+          php artisan key:generate --ansi
+          vendor/bin/phpunit --colors=always
+
+  # ============================================================================
+  # 第三階段：生產容器構建與啟動健康檢查 (Docker Multi-stage Build & Smoke Test)
+  # ============================================================================
+  build:
+    name: 3. 構建與容器驗證 (Docker Build & Smoke Test)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: 檢出原始碼
+        uses: actions/checkout@v4
+
+      - name: 設定 Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 構建生產環境 Docker 映像檔
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: mymoney-app:ci-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: 啟動生產容器並驗證健康檢查端點
+        run: |
+          RUNTIME_KEY="base64:$(openssl rand -base64 32)"
+          docker run -d --name mymoney-smoke -p 8080:8080 \
+            -e APP_ENV=production \
+            -e APP_DEBUG=false \
+            -e APP_KEY="${RUNTIME_KEY}" \
+            -e DB_CONNECTION=sqlite \
+            mymoney-app:ci-${{ github.sha }}
+
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8080/api/v1/ping; then
+              echo ""
+              echo "✅ 容器啟動與健康檢查通過"
+              docker rm -f mymoney-smoke
+              exit 0
+            fi
+            sleep 1
+          done
+
+          echo "❌ 容器健康檢查逾時，輸出日誌："
+          docker logs mymoney-smoke
+          docker rm -f mymoney-smoke
+          exit 1
+
+  # ============================================================================
+  # 第四階段：無金鑰自動部署至 Google Cloud Run (僅限 main 分支)
+  # ============================================================================
+  deploy:
+    name: 4. 部署至 Cloud Run (Deploy Production)
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GCP_PROJECT_ID: test-app-513707
+      GCP_REGION: asia-east1
+      CLOUD_RUN_SERVICE: mymoney-app
+      ARTIFACT_IMAGE: asia-east1-docker.pkg.dev/test-app-513707/cloud-run-source-deploy/mymoney-app
+    steps:
+      - name: 檢出原始碼
+        uses: actions/checkout@v4
+
+      - name: Google Cloud OIDC 無金鑰身分驗證
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER || 'projects/85808055000/locations/global/workloadIdentityPools/github-pool/providers/github-provider' }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT || 'github-actions-deployer@test-app-513707.iam.gserviceaccount.com' }}
+
+      - name: 設定 Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: 授權 Docker 推送至 Artifact Registry
+        run: gcloud auth configure-docker asia-east1-docker.pkg.dev --quiet
+
+      - name: 設定 Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 推送通過驗證之映像檔至 Artifact Registry
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ env.ARTIFACT_IMAGE }}:${{ github.sha }}
+          cache-from: type=gha
+
+      - name: 部署至 Google Cloud Run (保留雲端既有環境變數並鎖定免費額度範圍)
+        run: |
+          gcloud run deploy "${{ env.CLOUD_RUN_SERVICE }}" \
+            --image "${{ env.ARTIFACT_IMAGE }}:${{ github.sha }}" \
+            --platform managed \
+            --region "${{ env.GCP_REGION }}" \
+            --project "${{ env.GCP_PROJECT_ID }}" \
+            --allow-unauthenticated \
+            --min-instances 0 \
+            --max-instances 1 \
+            --memory 512Mi \
+            --cpu 1 \
+            --port 8080
+
+      - name: 線上正式網址健康檢查 (Live Smoke Test)
+        run: |
+          SERVICE_URL=$(gcloud run services describe "${{ env.CLOUD_RUN_SERVICE }}" \
+            --platform managed \
+            --region "${{ env.GCP_REGION }}" \
+            --project "${{ env.GCP_PROJECT_ID }}" \
+            --format='value(status.url)')
+          echo "🌐 線上正式網址: ${SERVICE_URL}"
+
+          for i in $(seq 1 10); do
+            if curl -fsS "${SERVICE_URL}/api/v1/ping"; then
+              echo ""
+              echo "🎉 線上服務部署與健康檢查完成！"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "❌ 線上服務健康檢查失敗"
+          exit 1

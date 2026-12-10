@@ -28,6 +28,7 @@ class MarketDataController extends Controller
             return response()->json(['success' => true, 'quotes' => (object)[]]);
         }
 
+        $force = $request->boolean('force', false);
         $results = [];
         $twSymbolsToFetch = [];
         $usSymbolsToFetch = [];
@@ -35,17 +36,19 @@ class MarketDataController extends Controller
         foreach ($symbolList as $sym) {
             $cleanKey = preg_replace('/[^A-Za-z0-9]/', '', $sym);
             $cacheKey = "stock_quote_v2_" . $cleanKey;
-            try {
-                if (Cache::has($cacheKey)) {
-                    $cached = Cache::get($cacheKey);
-                    if ($cached && !empty($cached['price'])) {
-                        $results[$sym] = $cached;
-                        $baseCode = preg_replace('/\.(TW|TWO)$/i', '', $sym);
-                        $results[$baseCode] = $cached;
-                        continue;
+            if (!$force) {
+                try {
+                    if (Cache::has($cacheKey)) {
+                        $cached = Cache::get($cacheKey);
+                        if ($cached && !empty($cached['price'])) {
+                            $results[$sym] = $cached;
+                            $baseCode = preg_replace('/\.(TW|TWO)$/i', '', $sym);
+                            $results[$baseCode] = $cached;
+                            continue;
+                        }
                     }
-                }
-            } catch (\Throwable $e) {}
+                } catch (\Throwable $e) {}
+            }
 
             // 判斷是否為台股：純數字、數字開頭帶尾碼字母 (如 00679B, 00687B, 2881A)、或含 .TW / .TWO
             $baseSym = preg_replace('/\.(TW|TWO)$/i', '', $sym);
@@ -62,13 +65,21 @@ class MarketDataController extends Controller
             foreach ($twSymbolsToFetch as $baseSym) {
                 $q = $twQuotes[$baseSym] ?? null;
 
-                // 若 TWSE MIS 沒抓到有效價格，自動備援查 Yahoo Finance (.TW 與 .TWO)
-                if (!$q || empty($q['price']) || $q['price'] <= 0) {
-                    $q = $this->fetchYahooQuote($baseSym . '.TW') ?? $this->fetchYahooQuote($baseSym . '.TWO');
-                    if ($q) {
+                // 若 TWSE MIS 沒抓到有效當盤成交價 (或盤後 z 為 '-' 僅有掛單估算價)，自動查詢 Yahoo Finance 取得精準收盤成交價
+                if (!$q || empty($q['price']) || $q['price'] <= 0 || !empty($q['isEstimated'])) {
+                    $yhQuote = $this->fetchYahooQuote($baseSym . '.TW') ?? $this->fetchYahooQuote($baseSym . '.TWO');
+                    if ($yhQuote && !empty($yhQuote['price']) && $yhQuote['price'] > 0) {
+                        $twName = $q['name'] ?? null;
+                        $q = $yhQuote;
                         $q['symbol'] = $baseSym;
                         $q['currency'] = 'TWD';
+                        if ($twName && $twName !== $baseSym) {
+                            $q['name'] = $twName;
+                        }
                     }
+                }
+                if ($q && isset($q['isEstimated'])) {
+                    unset($q['isEstimated']);
                 }
 
                 if ($q && !empty($q['price']) && $q['price'] > 0) {
@@ -238,29 +249,36 @@ class MarketDataController extends Controller
                     $code = strtoupper(trim($item['c'] ?? ''));
                     if (empty($code)) continue;
 
-                    // 1. 優先取當盤成交價 z
-                    $price = (!empty($item['z']) && $item['z'] !== '-') ? (float)$item['z'] : 0.0;
+                    // 1. 優先取當盤成交價 z (收盤或盤中真實成交價)
+                    $price = (!empty($item['z']) && $item['z'] !== '-' && is_numeric($item['z'])) ? (float)$item['z'] : 0.0;
+                    $isEstimated = false;
 
-                    // 2. 若盤中尚未撮合或收盤 z 為 '-'，取最佳委買 b / 最佳委賣 a 的第一檔
-                    if ($price <= 0 && !empty($item['b']) && $item['b'] !== '-') {
-                        $bParts = array_filter(explode('_', $item['b']), fn($v) => is_numeric($v) && (float)$v > 0);
-                        if (!empty($bParts)) {
-                            $price = (float)reset($bParts);
+                    // 2. 若盤中尚未撮合或收盤 z 為 '-'，標記為估算價，先取最佳委買 b / 委賣 a / 昨收 y 保底
+                    if ($price <= 0) {
+                        $isEstimated = true;
+                        if (!empty($item['b']) && $item['b'] !== '-') {
+                            $bParts = array_filter(explode('_', $item['b']), fn($v) => is_numeric($v) && (float)$v > 0);
+                            if (!empty($bParts)) {
+                                $price = (float)reset($bParts);
+                            }
                         }
-                    }
-                    if ($price <= 0 && !empty($item['a']) && $item['a'] !== '-') {
-                        $aParts = array_filter(explode('_', $item['a']), fn($v) => is_numeric($v) && (float)$v > 0);
-                        if (!empty($aParts)) {
-                            $price = (float)reset($aParts);
+                        if ($price <= 0 && !empty($item['a']) && $item['a'] !== '-') {
+                            $aParts = array_filter(explode('_', $item['a']), fn($v) => is_numeric($v) && (float)$v > 0);
+                            if (!empty($aParts)) {
+                                $price = (float)reset($aParts);
+                            }
                         }
-                    }
-
-                    // 3. 若仍無，取昨收價 y
-                    if ($price <= 0 && !empty($item['y']) && is_numeric($item['y'])) {
-                        $price = (float)$item['y'];
+                        if ($price <= 0 && !empty($item['y']) && is_numeric($item['y'])) {
+                            $price = (float)$item['y'];
+                        }
                     }
 
                     if ($price <= 0) continue;
+
+                    // 若已有真實成交價紀錄，不要被另一個空殼通道的估算價覆蓋
+                    if (isset($quotes[$code]) && empty($quotes[$code]['isEstimated']) && $isEstimated) {
+                        continue;
+                    }
 
                     $prevClose = (!empty($item['y']) && is_numeric($item['y'])) ? (float)$item['y'] : $price;
                     $change = $price - $prevClose;
@@ -276,6 +294,7 @@ class MarketDataController extends Controller
                         'changePercent' => round($changePercent, 2),
                         'currency' => 'TWD',
                         'marketState' => 'OPEN',
+                        'isEstimated' => $isEstimated,
                     ];
 
                     $quotes[$code] = $quoteData;
@@ -291,21 +310,78 @@ class MarketDataController extends Controller
     }
 
     /**
-     * 從 Yahoo Finance 抓取美股或台股備援即時報價
+     * 查詢主要外幣兌換新台幣即時匯率 (USD, JPY, EUR, CNY, HKD)
      */
-    private function fetchYahooQuote(string $symbol): ?array
+    public function getFxRates(Request $request)
+    {
+        $force = $request->boolean('force', false);
+        $cacheKey = 'market_fx_rates_twd_v1';
+
+        if (!$force) {
+            try {
+                if (Cache::has($cacheKey)) {
+                    return response()->json([
+                        'success' => true,
+                        'rates' => Cache::get($cacheKey),
+                    ]);
+                }
+            } catch (\Throwable $e) {}
+        }
+
+        $pairs = [
+            'USD' => 'USDTWD=X',
+            'JPY' => 'JPYTWD=X',
+            'EUR' => 'EURTWD=X',
+            'CNY' => 'CNYTWD=X',
+            'HKD' => 'HKDTWD=X',
+        ];
+
+        $rates = [];
+        foreach ($pairs as $cur => $yahooSym) {
+            $q = $this->fetchYahooQuote($yahooSym, 4);
+            if ($q && !empty($q['price']) && $q['price'] > 0) {
+                $rates[$cur] = [
+                    'currency' => $cur,
+                    'rateToTwd' => $q['price'],
+                    'changePercent' => $q['changePercent'] ?? 0.0,
+                ];
+            }
+        }
+
+        if (!empty($rates)) {
+            try {
+                Cache::put($cacheKey, $rates, 600);
+            } catch (\Throwable $e) {}
+        }
+
+        return response()->json([
+            'success' => true,
+            'rates' => (object)$rates,
+            'timestamp' => now()->toIso8601String(),
+        ]);
+    }
+
+    /**
+     * 從 Yahoo Finance 抓取美股、台股備援或匯率即時報價
+     */
+    private function fetchYahooQuote(string $symbol, int $decimals = 2): ?array
     {
         try {
-            // Yahoo Finance 中 BRK.B 需轉為 BRK-B 查詢
-            $querySym = str_replace('.', '-', $symbol);
-            // 但保留 .TW 與 .TWO
-            if (str_ends_with(strtoupper($symbol), '.TW')) {
-                $querySym = substr($symbol, 0, -3) . '.TW';
-            } elseif (str_ends_with(strtoupper($symbol), '.TWO')) {
-                $querySym = substr($symbol, 0, -4) . '.TWO';
+            $upper = strtoupper($symbol);
+            if (str_ends_with($upper, '=X')) {
+                $querySym = $upper;
+            } else {
+                // Yahoo Finance 中 BRK.B 需轉為 BRK-B 查詢
+                $querySym = str_replace('.', '-', $symbol);
+                // 但保留 .TW 與 .TWO
+                if (str_ends_with($upper, '.TW')) {
+                    $querySym = substr($symbol, 0, -3) . '.TW';
+                } elseif (str_ends_with($upper, '.TWO')) {
+                    $querySym = substr($symbol, 0, -4) . '.TWO';
+                }
             }
 
-            $url = "https://query1.finance.yahoo.com/v8/finance/chart/{$querySym}?interval=1d&range=1d";
+            $url = "https://query1.finance.yahoo.com/v8/finance/chart/{$querySym}?interval=1d&range=5d";
             $response = Http::withHeaders([
                 'User-Agent' => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
                 'Accept' => '*/*',
@@ -313,10 +389,17 @@ class MarketDataController extends Controller
 
             if ($response->successful()) {
                 $data = $response->json();
-                $meta = $data['chart']['result'][0]['meta'] ?? null;
+                $result = $data['chart']['result'][0] ?? null;
+                $meta = $result['meta'] ?? null;
                 if ($meta && isset($meta['regularMarketPrice'])) {
                     $price = (float)$meta['regularMarketPrice'];
-                    $prevClose = (float)($meta['previousClose'] ?? $meta['chartPreviousClose'] ?? $price);
+                    $rawCloses = $result['indicators']['quote'][0]['close'] ?? [];
+                    $validCloses = array_values(array_filter($rawCloses, fn($c) => $c !== null && is_numeric($c) && (float)$c > 0));
+                    if (count($validCloses) >= 2) {
+                        $prevClose = (float)$validCloses[count($validCloses) - 2];
+                    } else {
+                        $prevClose = (float)($meta['previousClose'] ?? $meta['chartPreviousClose'] ?? $price);
+                    }
                     $change = $price - $prevClose;
                     $changePercent = $prevClose > 0 ? ($change / $prevClose) * 100 : 0;
 
@@ -324,9 +407,9 @@ class MarketDataController extends Controller
                         'symbol' => $symbol,
                         'name' => $meta['shortName'] ?? $meta['longName'] ?? $symbol,
                         'querySymbol' => $querySym,
-                        'price' => round($price, 2),
-                        'previousClose' => round($prevClose, 2),
-                        'change' => round($change, 2),
+                        'price' => round($price, $decimals),
+                        'previousClose' => round($prevClose, $decimals),
+                        'change' => round($change, $decimals),
                         'changePercent' => round($changePercent, 2),
                         'currency' => $meta['currency'] ?? 'USD',
                         'marketState' => $meta['marketState'] ?? 'REGULAR',

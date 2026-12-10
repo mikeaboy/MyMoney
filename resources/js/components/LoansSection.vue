@@ -1,6 +1,6 @@
 <template>
   <div class="rounded-2xl bg-[#11141a] border border-white/5 p-4 sm:p-5">
-    <div class="flex items-center justify-between pb-3 sm:pb-4 border-b border-white/5">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-3 sm:pb-4 border-b border-white/5 gap-3">
       <div>
         <div class="text-sm sm:text-base font-bold text-white flex items-center gap-1.5 sm:gap-2">
           <span>📉 貸款負債與月付</span>
@@ -8,18 +8,36 @@
             -{{ store.formatMoney(store.loanSummary.totalDebtTwd) }}
           </span>
         </div>
-        <div class="text-[11px] sm:text-xs text-zinc-500 mt-0.5 flex items-center gap-1.5">
-          <span>月還款: {{ store.formatMoney(store.loanSummary.monthlyPaymentTwd) }} /月</span>
-          <span v-if="store.stressTestMode" class="text-rose-400 font-semibold">(壓力測試中)</span>
+        <div class="text-[11px] sm:text-xs text-zinc-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+          <span>月還款: <strong class="text-zinc-200 font-mono">{{ store.formatMoney(store.loanSummary.monthlyPaymentTwd) }}</strong> /月</span>
+          <span v-if="store.stressTestMode" class="text-rose-400 font-semibold">
+            (🔥 壓力測試中：較寬限期月增 +{{ store.formatMoney(store.loanSummary.stressDeltaTwd) }})
+          </span>
+          <span v-else-if="store.loanSummary.graceCount > 0" class="text-emerald-400/90">
+            ({{ store.loanSummary.graceCount }} 筆寬限期中 · 期滿後月繳 {{ store.formatMoney(store.loanSummary.postGraceMonthlyPaymentTwd) }})
+          </span>
         </div>
       </div>
-      <button
-        @click="openAddModal"
-        class="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 transition flex items-center gap-1 shadow-sm"
-      >
-        <span>＋</span>
-        <span>新增貸款</span>
-      </button>
+      <div class="flex items-center gap-2">
+        <button
+          @click="store.stressTestMode = !store.stressTestMode"
+          class="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium border transition flex items-center gap-1"
+          :class="store.stressTestMode
+            ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 shadow-sm'
+            : 'bg-white/5 hover:bg-white/10 text-zinc-300 border-white/10'"
+          title="模擬所有寬限期貸款期滿後改為本息攤還之每月現金流壓力"
+        >
+          <span>🔥</span>
+          <span>{{ store.stressTestMode ? '關閉寬限期壓測' : '模擬寬限期結束' }}</span>
+        </button>
+        <button
+          @click="openAddModal"
+          class="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/20 transition flex items-center gap-1 shadow-sm"
+        >
+          <span>＋</span>
+          <span>新增貸款</span>
+        </button>
+      </div>
     </div>
 
     <!-- 1. 手機版專屬：卡片清單模式 (md 隱藏) -->
@@ -31,14 +49,19 @@
       >
         <div class="flex items-start justify-between">
           <div>
-            <div class="font-bold text-white text-sm flex items-center gap-1.5">
-              <span>{{ item.loanName }}</span>
-              <span
-                class="text-[9px] px-1.5 py-0.5 rounded font-mono"
-                :class="store.calculateLoanDetail(item).isCurrentlyInGrace ? 'bg-emerald-500/10 text-emerald-400' : 'bg-white/5 text-zinc-400'"
+            <div class="font-bold text-white text-sm flex items-center gap-1.5 flex-wrap">
+              <span>{{ item.loanName || item.name }}</span>
+              <button
+                type="button"
+                @click="store.toggleLoanGrace(idx)"
+                title="點擊切換「寬限期只繳息 ↔ 本息正常攤還」"
+                class="text-[10px] px-2 py-0.5 rounded-lg font-mono border transition cursor-pointer"
+                :class="store.calculateLoanDetail(item).isCurrentlyInGrace
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                  : 'bg-white/5 text-zinc-300 border-white/10 hover:bg-white/10'"
               >
-                {{ store.calculateLoanDetail(item).isCurrentlyInGrace ? '寬限期中' : '正常攤還' }}
-              </span>
+                ⇄ {{ store.calculateLoanDetail(item).isCurrentlyInGrace ? '寬限期中 (點此切換)' : '本息攤還 (點此切換)' }}
+              </button>
             </div>
             <div class="text-xs text-zinc-400 font-mono mt-0.5">
               年利率 {{ Number(item.interestRate || 0).toFixed(2) }}% · {{ item.totalMonths }}期
@@ -100,13 +123,19 @@
         <tbody class="divide-y divide-white/5 text-zinc-300">
           <tr v-for="(item, idx) in store.loanItems" :key="item.id || idx" class="hover:bg-white/[0.02]">
             <td class="py-3 px-3 font-medium text-white">
-              {{ item.loanName }}
-              <div v-if="store.calculateLoanDetail(item).isCurrentlyInGrace" class="text-[10px] text-emerald-400">
-                ● 寬限期履約中
-              </div>
-              <div v-else class="text-[10px] text-zinc-500">
-                ● 本息正常攤還中
-              </div>
+              <div>{{ item.loanName || item.name }}</div>
+              <button
+                type="button"
+                @click="store.toggleLoanGrace(idx)"
+                title="點擊切換「寬限期只繳息 ↔ 本息正常攤還」"
+                class="mt-1 inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md border transition cursor-pointer"
+                :class="store.calculateLoanDetail(item).isCurrentlyInGrace
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                  : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white hover:bg-white/10'"
+              >
+                <span>⇄</span>
+                <span>{{ store.calculateLoanDetail(item).isCurrentlyInGrace ? '寬限期履約中 (點擊切換)' : '本息正常攤還中 (點擊切換)' }}</span>
+              </button>
             </td>
             <td class="py-3 px-3 text-right font-mono font-bold text-rose-400">
               -{{ store.formatMoney(item.principal) }}
@@ -161,7 +190,7 @@
       :edit-item="currentItem"
       :edit-index="currentIndex"
       @close="modalOpen = false"
-      @save="handleSave"
+      @save="modalOpen = false"
     />
   </div>
 </template>
@@ -181,11 +210,14 @@ const currentIndex = ref(-1);
 function openAddModal() {
   isEditing.value = false;
   currentItem.value = {
+    name: '',
     loanName: '',
     principal: 5000000,
     interestRate: 2.15,
     totalMonths: 360,
     gracePeriodMonths: 36,
+    remainingMonths: 360,
+    isGraceActive: true,
     customGraceMonthlyPay: '',
   };
   currentIndex.value = -1;
@@ -197,21 +229,6 @@ function openEditModal(item, index) {
   currentItem.value = { ...item };
   currentIndex.value = index;
   modalOpen.value = true;
-}
-
-function handleSave({ isEditing: editing, index, data }) {
-  const nowTs = Date.now();
-  if (editing && index >= 0) {
-    store.loanItems[index] = { ...store.loanItems[index], ...data, updatedAt: nowTs };
-  } else if (data) {
-    store.loanItems.push({
-      id: 'l_' + nowTs,
-      ...data,
-      remainingMonths: data.totalMonths,
-      updatedAt: nowTs,
-    });
-  }
-  store.triggerAutoSave();
 }
 
 function removeLoan(index) {

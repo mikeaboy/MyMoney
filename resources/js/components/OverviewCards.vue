@@ -15,7 +15,7 @@
         </div>
         <div class="mt-2 text-[11px] sm:text-xs text-zinc-500 flex items-center justify-between">
           <span>總資產: {{ store.formatMoney(store.totalGrossAssetsTwd) }}</span>
-          <span class="text-rose-400">總負債: -{{ store.formatMoney(store.loanSummary.totalDebtTwd) }}</span>
+          <span class="text-rose-400">總負債: -{{ store.formatMoney(store.totalLiabilitiesTwd) }}</span>
         </div>
         <div class="absolute -right-6 -bottom-6 w-20 h-20 bg-emerald-500/5 rounded-full blur-2xl"></div>
       </div>
