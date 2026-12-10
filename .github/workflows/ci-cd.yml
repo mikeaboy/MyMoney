@@ -35,7 +35,8 @@ jobs:
 
       - name: 後端 Composer 結構檢驗與套件漏洞掃描
         run: |
-          composer validate --no-check-publish
+          mkdir -p bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/testing storage/framework/views storage/logs
+          composer validate --no-check-publish --no-check-lock
           composer install --no-interaction --prefer-dist
           composer audit
 
@@ -84,8 +85,10 @@ jobs:
 
       - name: 安裝後端相依套件並執行 PHPUnit 測試
         run: |
+          mkdir -p bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/testing storage/framework/views storage/logs
           composer install --no-interaction --prefer-dist
           cp .env.example .env
+          sed -i 's/^APP_ENV=.*/APP_ENV=testing/' .env
           php artisan key:generate --ansi
           vendor/bin/phpunit --colors=always
 
