@@ -73,7 +73,7 @@ jobs:
       - name: 安裝前端相依套件並執行 Vitest 單元測試
         run: |
           npm ci
-          npm test
+          LARAVEL_BYPASS_ENV_CHECK=1 npm test
 
       - name: 設定 PHP 8.3 環境
         uses: shivammathur/setup-php@v2
