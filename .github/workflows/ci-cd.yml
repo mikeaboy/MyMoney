@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 檢出原始碼
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 設定 PHP 8.3 環境
         uses: shivammathur/setup-php@v2
@@ -40,7 +40,7 @@ jobs:
           composer audit
 
       - name: 設定 Node.js 20 環境
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '20'
           cache: 'npm'
@@ -61,15 +61,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 檢出原始碼
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 設定 Node.js 20 環境
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '20'
           cache: 'npm'
 
-      - name: 安裝前端相依套件并執行 Vitest 單元測試
+      - name: 安裝前端相依套件並執行 Vitest 單元測試
         run: |
           npm ci
           npm test
@@ -98,13 +98,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 檢出原始碼
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 設定 Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: 構建生產環境 Docker 映像檔
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           load: true
@@ -155,25 +155,25 @@ jobs:
       ARTIFACT_IMAGE: asia-east1-docker.pkg.dev/test-app-513707/cloud-run-source-deploy/mymoney-app
     steps:
       - name: 檢出原始碼
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Google Cloud OIDC 無金鑰身分驗證
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER || 'projects/85808055000/locations/global/workloadIdentityPools/github-pool/providers/github-provider' }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT || 'github-actions-deployer@test-app-513707.iam.gserviceaccount.com' }}
 
       - name: 設定 Google Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
+        uses: google-github-actions/setup-gcloud@v3
 
       - name: 授權 Docker 推送至 Artifact Registry
         run: gcloud auth configure-docker asia-east1-docker.pkg.dev --quiet
 
       - name: 設定 Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: 推送通過驗證之映像檔至 Artifact Registry
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true

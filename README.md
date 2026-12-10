@@ -1,6 +1,6 @@
 # 全方位整合帳務與跨幣別資產管理系統 (MyMoney)
 
-本專案採用 **Laravel 11 + Vue 3 (Pinia MVVM) + PWA** 架構，結合 **Google Drive 個人雲端雙向逐筆同步** 與 **Google Cloud Run (`asia-east1`) 零待機成本容器化部署**，並串接 **GitHub Actions + GCP OIDC 無金鑰自動化 CI/CD**。
+本專案採用 **Laravel 12 + Vue 3 (Pinia MVVM) + PWA** 架構，結合 **Google Drive 個人雲端雙向逐筆同步** 與 **Google Cloud Run (`asia-east1`) 零待機成本容器化部署**，並串接 **GitHub Actions + GCP OIDC 無金鑰自動化 CI/CD**。
 
 ---
 

@@ -1,18 +1,18 @@
 {
     "name": "mymoney/finance-manager",
     "type": "project",
-    "description": "全方位整合帳務與跨幣別資產管理系統 (Laravel 11 + Vue 3 MVVM)",
+    "description": "全方位整合帳務與跨幣別資產管理系統 (Laravel 12 + Vue 3 MVVM)",
     "keywords": ["laravel", "vue", "mvvm", "finance", "gcp"],
     "license": "MIT",
     "require": {
         "php": "^8.2",
-        "laravel/framework": "^11.0",
+        "laravel/framework": "^12.0",
         "laravel/sanctum": "^4.0",
-        "laravel/tinker": "^2.9"
+        "laravel/tinker": "^2.10.1"
     },
     "require-dev": {
-        "nunomaduro/collision": "^8.1",
-        "phpunit/phpunit": "^11.0"
+        "nunomaduro/collision": "^8.6",
+        "phpunit/phpunit": "^11.5.50"
     },
     "autoload": {
         "psr-4": {

@@ -26,7 +26,7 @@ RUN apk update && apk add --no-cache \
     && docker-php-ext-install pdo pdo_sqlite pdo_pgsql bcmath opcache mbstring zip
 
 # 安裝 Composer
-COPY --from=composer:2.7 /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 WORKDIR /var/www/html
 
